@@ -4,6 +4,7 @@ build/
 build_contrib/
 dist/
 .cache/
+.venv-v2/
 *.egg-info/
 *.egg
 *.py[cod]

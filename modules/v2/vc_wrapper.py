@@ -184,69 +184,44 @@ class VoiceConversionWrapper(torch.nn.Module):
             mp3_bytes is the MP3 bytes if streaming, None otherwise
             full_audio is the full audio if this is the last chunk, None otherwise
         """
+        output_wave = vc_wave[0] if is_last_chunk else vc_wave[0, :-overlap_wave_len]
+        output_wave = output_wave.cpu().numpy()
+        if previous_chunk is not None:
+            output_wave = self.crossfade(previous_chunk.cpu().numpy(), output_wave, overlap_wave_len)
+        generated_wave_chunks.append(output_wave)
+
+        if not is_last_chunk:
+            previous_chunk = vc_wave[0, -overlap_wave_len:]
+        if processed_frames or not is_last_chunk:
+            processed_frames += vc_mel.size(2) - self.overlap_frame_len
+
         mp3_bytes = None
+        if stream_output:
+            # Oversized samples wrap around when cast directly to signed PCM.
+            pcm = np.rint(self._safe_peak(output_wave) * 32767).astype(np.int16)
+            mp3_bytes = AudioSegment(
+                pcm.tobytes(), frame_rate=self.sr, sample_width=pcm.dtype.itemsize, channels=1
+            ).export(format="mp3", bitrate=self.bitrate).read()
+
         full_audio = None
-        
-        if processed_frames == 0:
-            if is_last_chunk:
-                output_wave = vc_wave[0].cpu().numpy()
-                generated_wave_chunks.append(output_wave)
+        if is_last_chunk:
+            # Use one gain for the entire WAV to preserve relative chunk levels.
+            wave = self._safe_peak(np.concatenate(generated_wave_chunks))
+            full_audio = (self.sr, wave) if stream_output else wave
+        return processed_frames, previous_chunk, is_last_chunk, mp3_bytes, full_audio
 
-                if stream_output:
-                    output_wave_int16 = (output_wave * 32768.0).astype(np.int16)
-                    mp3_bytes = AudioSegment(
-                        output_wave_int16.tobytes(), frame_rate=self.sr,
-                        sample_width=output_wave_int16.dtype.itemsize, channels=1
-                    ).export(format="mp3", bitrate=self.bitrate).read()
-                    full_audio = (self.sr, np.concatenate(generated_wave_chunks))
-                else:
-                    return processed_frames, previous_chunk, True, None, np.concatenate(generated_wave_chunks)
+    @staticmethod
+    def _safe_peak(wave):
+        """Leave quiet audio alone and retain headroom before PCM encoding."""
+        peak = np.max(np.abs(wave), initial=0.0)
+        return wave * (0.98 / peak) if peak > 0.98 else wave
 
-                return processed_frames, previous_chunk, True, mp3_bytes, full_audio
-
-            output_wave = vc_wave[0, :-overlap_wave_len].cpu().numpy()
-            generated_wave_chunks.append(output_wave)
-            previous_chunk = vc_wave[0, -overlap_wave_len:]
-            processed_frames += vc_mel.size(2) - self.overlap_frame_len
-
-            if stream_output:
-                output_wave_int16 = (output_wave * 32768.0).astype(np.int16)
-                mp3_bytes = AudioSegment(
-                    output_wave_int16.tobytes(), frame_rate=self.sr,
-                    sample_width=output_wave_int16.dtype.itemsize, channels=1
-                ).export(format="mp3", bitrate=self.bitrate).read()
-
-        elif is_last_chunk:
-            output_wave = self.crossfade(previous_chunk.cpu().numpy(), vc_wave[0].cpu().numpy(), overlap_wave_len)
-            generated_wave_chunks.append(output_wave)
-            processed_frames += vc_mel.size(2) - self.overlap_frame_len
-
-            if stream_output:
-                output_wave_int16 = (output_wave * 32768.0).astype(np.int16)
-                mp3_bytes = AudioSegment(
-                    output_wave_int16.tobytes(), frame_rate=self.sr,
-                    sample_width=output_wave_int16.dtype.itemsize, channels=1
-                ).export(format="mp3", bitrate=self.bitrate).read()
-                full_audio = (self.sr, np.concatenate(generated_wave_chunks))
-            else:
-                return processed_frames, previous_chunk, True, None, np.concatenate(generated_wave_chunks)
-
-            return processed_frames, previous_chunk, True, mp3_bytes, full_audio
-
-        else:
-            output_wave = self.crossfade(previous_chunk.cpu().numpy(), vc_wave[0, :-overlap_wave_len].cpu().numpy(), overlap_wave_len)
-            generated_wave_chunks.append(output_wave)
-            previous_chunk = vc_wave[0, -overlap_wave_len:]
-            processed_frames += vc_mel.size(2) - self.overlap_frame_len
-
-            if stream_output:
-                output_wave_int16 = (output_wave * 32768.0).astype(np.int16)
-                mp3_bytes = AudioSegment(
-                    output_wave_int16.tobytes(), frame_rate=self.sr,
-                    sample_width=output_wave_int16.dtype.itemsize, channels=1
-                ).export(format="mp3", bitrate=self.bitrate).read()
-                
-        return processed_frames, previous_chunk, False, mp3_bytes, full_audio
+    def _vocode_chunk(self, mel):
+        # Preserve peaks through the crossfade. Scale once before encoding.
+        from modules.bigvgan.bigvgan import BigVGAN
+        if isinstance(self.vocoder, BigVGAN):
+            return self.vocoder(mel, clamp_output=False)
+        return self.vocoder(mel)
 
     def load_checkpoints(
             self,
@@ -615,7 +590,7 @@ class VoiceConversionWrapper(torch.nn.Module):
                         random_voice=anonymization_only,
                     )
                     vc_mel = vc_mel[:, :, target_mel_len:original_len]
-                vc_wave = self.vocoder(vc_mel).squeeze()[None]
+                vc_wave = self._vocode_chunk(vc_mel).squeeze()[None]
                 processed_frames, previous_chunk, should_break, mp3_bytes, full_audio = self._stream_wave_chunks(
                     vc_wave, processed_frames, vc_mel, overlap_wave_len,
                     generated_wave_chunks, previous_chunk, is_last_chunk, stream_output
@@ -651,7 +626,7 @@ class VoiceConversionWrapper(torch.nn.Module):
                         random_voice=anonymization_only,
                     )
                 vc_mel = vc_mel[:, :, target_mel_len:original_len]
-                vc_wave = self.vocoder(vc_mel).squeeze()[None]
+                vc_wave = self._vocode_chunk(vc_mel).squeeze()[None]
 
                 processed_frames, previous_chunk, should_break, mp3_bytes, full_audio = self._stream_wave_chunks(
                     vc_wave, processed_frames, vc_mel, overlap_wave_len,

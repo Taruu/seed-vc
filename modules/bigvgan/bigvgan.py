@@ -357,7 +357,7 @@ class BigVGAN(
         # Final tanh activation. Defaults to True for backward compatibility
         self.use_tanh_at_final = h.get("use_tanh_at_final", True)
 
-    def forward(self, x):
+    def forward(self, x, *, clamp_output=True):
         # Pre-conv
         x = self.conv_pre(x)
 
@@ -380,7 +380,7 @@ class BigVGAN(
         # Final tanh activation
         if self.use_tanh_at_final:
             x = torch.tanh(x)
-        else:
+        elif clamp_output:
             x = torch.clamp(x, min=-1.0, max=1.0)  # Bound the output to [-1, 1]
 
         return x

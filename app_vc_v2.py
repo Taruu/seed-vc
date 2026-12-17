@@ -1,4 +1,7 @@
+from functools import wraps
+
 import gradio as gr
+import numpy as np
 import torch
 import yaml
 
@@ -36,6 +39,15 @@ def load_models(args):
 
 def main(args):
     vc_wrapper = load_models(args)
+
+    @wraps(vc_wrapper.convert_voice_with_streaming)
+    def convert_for_ui(*inputs):
+        for preview, audio in vc_wrapper.convert_voice_with_streaming(*inputs):
+            if audio is not None:
+                # Gradio would normalize float WAVs to full scale again.
+                rate, wave = audio
+                audio = (rate, np.rint(wave * 32767).astype(np.int16))
+            yield preview, audio
     
     # Set up Gradio interface
     description = ("Zero-shot voice conversion with in-context learning. For local deployment please check [GitHub repository](https://github.com/Plachtaa/seed-vc) "
@@ -77,7 +89,7 @@ def main(args):
     
     # Launch the Gradio interface
     gr.Interface(
-        fn=vc_wrapper.convert_voice_with_streaming,
+        fn=convert_for_ui,
         description=description,
         inputs=inputs,
         outputs=outputs,

@@ -19,6 +19,29 @@ We are keeping on improving the model quality and adding more features.
 See [EVAL.md](EVAL.md) for objective evaluation results and comparisons with other baselines.
 ## Installation📥
 Suggested python 3.10 on Windows, Mac M Series (Apple Silicon) or Linux.
+
+### V2 inference and Web UI on Linux
+
+For `app_vc_v2.py` and `inference_v2.py`, use a fresh Python 3.10 environment
+with FFmpeg and ffprobe on PATH. The following commands target an NVIDIA
+GPU with support for CUDA 12.1. Run them from the repository root.
+
+```bash
+python3.10 -m venv .venv-v2
+source .venv-v2/bin/activate
+python -m pip install torch==2.4.0 torchvision==0.19.0 torchaudio==2.4.0 --index-url https://download.pytorch.org/whl/cu121
+python -m pip install -r requirements-v2.txt
+python -c "import torch; print(torch.cuda.get_device_name(), torch.ones(1, device='cuda'))"
+python inference_v2.py --source examples/source/source_s1.wav --target examples/reference/s2p2.wav --diffusion-steps 10 --output test_waves
+GRADIO_SERVER_NAME=127.0.0.1 GRADIO_SERVER_PORT=7862 GRADIO_ANALYTICS_ENABLED=False python app_vc_v2.py
+```
+
+The first conversion downloads model weights from Hugging Face. For a remote
+server, run `ssh -N -L 127.0.0.1:7862:127.0.0.1:7862 user@server` on your
+computer and open http://127.0.0.1:7862. Keep the tunnel open while testing.
+
+### Full installation
+
 Windows and Linux:
 ```bash
 pip install -r requirements.txt
